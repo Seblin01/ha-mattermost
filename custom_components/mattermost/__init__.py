@@ -104,7 +104,7 @@ class MattermostHTTPClient:
                 _LOGGER.error("Connection test failed: %s", e)
                 return False
 
-    async def post_message(self, channel: str, message: str, **kwargs) -> bool:
+    async def post_message(self, channel: str, message: str, priority: str = "normal", **kwargs) -> bool:
         """Post a message to a channel."""
         async with aiohttp.ClientSession() as session:
             try:
@@ -122,6 +122,10 @@ class MattermostHTTPClient:
                 # Add any additional post properties from kwargs
                 if "props" in kwargs:
                     post_data["props"] = kwargs["props"]
+
+                # Use the explicit priority argument from the function signature if it differs from normal
+                if priority != "normal":
+                    post_data["message_priority"] = priority
 
                 async with session.post(
                     f"{self.base_url}/api/v4/posts",

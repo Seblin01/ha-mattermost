@@ -31,3 +31,28 @@ notify:
       required: false
       selector:
         object:
+  important:
+    name: Send Important Notification
+    description: Sends a high-priority notification message to Mattermost.
+    fields:
+      message:
+        name: Message
+        description: The high-priority notification message text.
+        example: "System breach detected! Immediate attention required."
+        required: true
+        selector:
+          text:
+          multiline: true
+      target:
+        name: Channel
+        description: Channel name, display name (e.g. 'general', '#general'), or channel ID.
+        example: ["alerts"]
+        required: true
+        selector:
+          text:
+    data:
+      name: Additional Data
+      description: Additional options like file attachments or formatting options.
+      required: false
+      selector:
+        object:

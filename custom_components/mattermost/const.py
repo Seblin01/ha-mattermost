@@ -32,3 +32,13 @@ DOMAIN: Final = "mattermost"
 
 MATTERMOST_DATA = "data"
 DATA_HASS_CONFIG = "mattermost_hass_config"
+
+# Priority message constants (Mattermost API)
+ATTR_PRIORITY = "priority"
+ATTR_PRIORITY_LEVEL = "priority_level"
+ATTR_REQUESTED_ACK = "requested_ack"
+ATTR_PERSISTENT_NOTIFICATIONS = "persistent_notifications"
+
+PRIORITY_STANDARD = "standard"
+PRIORITY_IMPORTANT = "important"
+PRIORITY_URGENT = "urgent"

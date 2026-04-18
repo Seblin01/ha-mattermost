@@ -149,6 +149,23 @@ data:
 - **file.username**: Optional username for authenticated URLs
 - **file.password**: Optional password for authenticated URLs
 
+#### Message Priority
+Follows [Mattermost's message priority API](https://developers.mattermost.com/integrate/reference/message-priority/). Place the `priority` block inside `data:`:
+
+```yaml
+data:
+  priority:
+    priority_level: urgent        # standard | important | urgent
+    requested_ack: true           # requires important or urgent
+    persistent_notifications: true  # urgent only; re-notifies every 5 min until ack
+```
+
+- **priority_level** (required): `standard`, `important`, or `urgent`.
+- **requested_ack** (optional, default `false`): requires `priority_level` to be `important` or `urgent`.
+- **persistent_notifications** (optional, default `false`): only valid with `priority_level: urgent`.
+
+Priority works for both text-only messages and file messages.
+
 #### Message Attachments
 Rich formatting following Mattermost's attachment API.
 
@@ -219,6 +236,10 @@ automation:
           message: "Good morning! Here's your daily status report."
           target: "family"
           data:
+            priority:
+              priority_level: urgent
+              requested_ack: true
+              persistent_notifications: true
             file:
               path: "/config/www/daily_snapshot.jpg"
             attachments:

@@ -122,6 +122,8 @@ class MattermostHTTPClient:
                 # Add any additional post properties from kwargs
                 if "props" in kwargs:
                     post_data["props"] = kwargs["props"]
+                if "priority" in kwargs:
+                    post_data["priority"] = kwargs["priority"]
 
                 async with session.post(
                     f"{self.base_url}/api/v4/posts",
@@ -144,20 +146,32 @@ class MattermostHTTPClient:
                 return False
 
     async def upload_file(
-        self, channel: str, file_path: str, filename: str | None = None
+        self,
+        channel: str,
+        file_path: str,
+        message: str = "",
+        priority: dict | None = None,
     ) -> bool:
-        """Upload a file to a channel."""
+        """Upload a file and create a post referencing it.
+
+        Two-step flow per Mattermost API:
+          1. POST /api/v4/files  -> receive file_id
+          2. POST /api/v4/posts  -> create the visible post with file_ids
+             and optional priority metadata.
+        """
         async with aiohttp.ClientSession() as session:
             try:
-                # Get channel ID
+                # Resolve channel
                 channel_id = await self._get_channel_id(session, channel)
                 if not channel_id:
+                    _LOGGER.error("Could not find channel: %s", channel)
                     return False
 
+                # Step 1: upload the file bytes
                 with open(file_path, "rb") as f:
                     form = aiohttp.FormData()
                     form.add_field(
-                        "files", f, filename=filename or os.path.basename(file_path)
+                        "files", f, filename=os.path.basename(file_path)
                     )
                     form.add_field("channel_id", channel_id)
 
@@ -168,7 +182,48 @@ class MattermostHTTPClient:
                         timeout=aiohttp.ClientTimeout(total=60),
                         ssl=False,
                     ) as response:
-                        return response.status == 201
+                        if response.status != 201:
+                            error_text = await response.text()
+                            _LOGGER.error(
+                                "Failed to upload file: %s - %s",
+                                response.status,
+                                error_text,
+                            )
+                            return False
+                        upload_result = await response.json()
+
+                file_infos = upload_result.get("file_infos", [])
+                if not file_infos:
+                    _LOGGER.error("Upload returned no file_infos")
+                    return False
+                file_ids = [fi["id"] for fi in file_infos]
+
+                # Step 2: create the post that references the uploaded file(s)
+                post_data: dict = {
+                    "channel_id": channel_id,
+                    "message": message or "",
+                    "file_ids": file_ids,
+                }
+                if priority:
+                    post_data["priority"] = priority
+
+                async with session.post(
+                    f"{self.base_url}/api/v4/posts",
+                    headers=self.headers,
+                    json=post_data,
+                    timeout=aiohttp.ClientTimeout(total=30),
+                    ssl=False,
+                ) as response:
+                    if response.status != 201:
+                        error_text = await response.text()
+                        _LOGGER.error(
+                            "Failed to create post with file: %s - %s",
+                            response.status,
+                            error_text,
+                        )
+                        return False
+                    return True
+
             except Exception as e:
                 _LOGGER.error("Error uploading file: %s", e)
                 return False

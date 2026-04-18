@@ -33,7 +33,11 @@ from .const import (
     ATTR_IMAGE_URL,
     ATTR_PASSWORD,
     ATTR_PATH,
+    ATTR_PERSISTENT_NOTIFICATIONS,
     ATTR_PRETEXT,
+    ATTR_PRIORITY,
+    ATTR_PRIORITY_LEVEL,
+    ATTR_REQUESTED_ACK,
     ATTR_TEXT,
     ATTR_THUMB_URL,
 )
@@ -47,6 +51,9 @@ from .const import (
     DATA_HASS_CONFIG,
     DOMAIN,
     MATTERMOST_DATA,
+    PRIORITY_IMPORTANT,
+    PRIORITY_STANDARD,
+    PRIORITY_URGENT,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -80,15 +87,63 @@ ATTACHMENT_SCHEMA = vol.Schema(
     }
 )
 
+def _validate_priority(value: dict) -> dict:
+    """Cross-field validation for a priority block.
+
+    Mattermost rules:
+      - requested_ack requires priority_level 'important' or 'urgent'
+      - persistent_notifications requires priority_level 'urgent'
+    """
+    level = value.get(ATTR_PRIORITY_LEVEL)
+    if value.get(ATTR_REQUESTED_ACK) and level not in (
+        PRIORITY_IMPORTANT,
+        PRIORITY_URGENT,
+    ):
+        raise vol.Invalid(
+            "requested_ack requires priority_level to be 'important' or 'urgent'"
+        )
+    if value.get(ATTR_PERSISTENT_NOTIFICATIONS) and level != PRIORITY_URGENT:
+        raise vol.Invalid(
+            "persistent_notifications requires priority_level to be 'urgent'"
+        )
+    return value
+
+
+PRIORITY_SCHEMA = vol.All(
+    vol.Schema(
+        {
+            vol.Required(ATTR_PRIORITY_LEVEL): vol.In(
+                [PRIORITY_STANDARD, PRIORITY_IMPORTANT, PRIORITY_URGENT]
+            ),
+            vol.Optional(ATTR_REQUESTED_ACK, default=False): bool,
+            vol.Optional(ATTR_PERSISTENT_NOTIFICATIONS, default=False): bool,
+        }
+    ),
+    _validate_priority,
+)
+
+
+def _build_priority_payload(priority_data: dict) -> dict:
+    """Translate the validated HA priority block to the Mattermost wire format."""
+    return {
+        "priority": priority_data[ATTR_PRIORITY_LEVEL],
+        "requested_ack": priority_data.get(ATTR_REQUESTED_ACK, False),
+        "persistent_notifications": priority_data.get(
+            ATTR_PERSISTENT_NOTIFICATIONS, False
+        ),
+    }
+
 DATA_FILE_SCHEMA = vol.Schema(
     {
         vol.Required(ATTR_FILE): vol.Any(FILE_PATH_SCHEMA, FILE_URL_SCHEMA),
+        vol.Optional(ATTR_PRIORITY): PRIORITY_SCHEMA,
     }
 )
 
 DATA_TEXT_ONLY_SCHEMA = vol.Schema(
     {
         vol.Optional(ATTR_ATTACHMENTS): [ATTACHMENT_SCHEMA],
+        vol.Optional(ATTR_PRIORITY): PRIORITY_SCHEMA,
     }
 )
 
@@ -204,17 +259,21 @@ class MattermostNotificationService(BaseNotificationService):
             kwargs.get(ATTR_TARGET, [self._config[CONF_DEFAULT_CHANNEL]])
         )
 
+        # Extract priority data if present. HA's notify service only forwards
+        # message/title/target/data, so priority must live inside data:.
+        priority_data = data.get(ATTR_PRIORITY)
+
         # Message Type 1: A text-only message (possibly with attachments)
         if ATTR_FILE not in data:
             return await self._async_send_text_message(
-                targets, message, title, data.get(ATTR_ATTACHMENTS)
+                targets, message, title, data.get(ATTR_ATTACHMENTS), priority_data
             )
 
         # Message Type 2: A file message
         file_data = data[ATTR_FILE]
         if CONF_PATH in file_data:
             return await self._async_send_local_file_message(
-                file_data[CONF_PATH], targets, message, title
+                file_data[CONF_PATH], targets, message, title, priority_data
             )
 
         return await self._async_send_remote_file_message(
@@ -224,6 +283,7 @@ class MattermostNotificationService(BaseNotificationService):
             title,
             username=file_data.get(ATTR_USERNAME),
             password=file_data.get(ATTR_PASSWORD),
+            priority_data=priority_data,
         )
 
     async def _async_send_text_message(
@@ -232,6 +292,7 @@ class MattermostNotificationService(BaseNotificationService):
         message: str,
         title: str | None,
         attachments: list[dict] | None = None,
+        priority_data: dict | None = None,
     ) -> None:
         """Send a text-only message to Mattermost."""
         # Build the message text
@@ -280,6 +341,10 @@ class MattermostNotificationService(BaseNotificationService):
 
                     post_kwargs["props"] = {"attachments": processed_attachments}
 
+                # Add priority metadata if provided
+                if priority_data:
+                    post_kwargs["priority"] = _build_priority_payload(priority_data)
+
                 # Send the message using our HTTP client
                 await self._client.post_message(channel_id, full_message, **post_kwargs)
 
@@ -301,6 +366,7 @@ class MattermostNotificationService(BaseNotificationService):
         targets: list[str],
         message: str,
         title: str | None,
+        priority_data: dict | None = None,
     ) -> None:
         """Upload a local file (with message) to Mattermost."""
         if not self._hass.config.is_allowed_path(file_path):
@@ -315,6 +381,10 @@ class MattermostNotificationService(BaseNotificationService):
 
             raise HomeAssistantError(f"File does not exist: {file_path}")
 
+        priority_payload = (
+            _build_priority_payload(priority_data) if priority_data else None
+        )
+
         failed_targets = []
 
         for target in targets:
@@ -326,9 +396,14 @@ class MattermostNotificationService(BaseNotificationService):
                     failed_targets.append(target)
                     continue
 
-                # Upload the file using our HTTP client
+                # Upload the file and create a post referencing it
                 full_message = f"**{title}**\n\n{message}" if title else message
-                await self._client.upload_file(channel_id, file_path, full_message)
+                await self._client.upload_file(
+                    channel_id,
+                    file_path,
+                    message=full_message,
+                    priority=priority_payload,
+                )
 
             except Exception as err:
                 _LOGGER.error("Failed to send file to %s: %s", target, err)
@@ -351,6 +426,7 @@ class MattermostNotificationService(BaseNotificationService):
         *,
         username: str | None = None,
         password: str | None = None,
+        priority_data: dict | None = None,
     ) -> None:
         """Upload a remote file (with message) to Mattermost."""
         if not self._hass.config.is_allowed_external_url(url):
@@ -382,6 +458,10 @@ class MattermostNotificationService(BaseNotificationService):
         # Save to temporary file and upload using our HTTP client
         import tempfile
 
+        priority_payload = (
+            _build_priority_payload(priority_data) if priority_data else None
+        )
+
         failed_targets = []
 
         for target in targets:
@@ -401,10 +481,13 @@ class MattermostNotificationService(BaseNotificationService):
                     temp_file_path = temp_file.name
 
                 try:
-                    # Upload using our HTTP client
+                    # Upload and post
                     full_message = f"**{title}**\n\n{message}" if title else message
                     await self._client.upload_file(
-                        channel_id, temp_file_path, full_message
+                        channel_id,
+                        temp_file_path,
+                        message=full_message,
+                        priority=priority_payload,
                     )
                 finally:
                     # Clean up temporary file
